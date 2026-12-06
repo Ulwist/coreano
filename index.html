@@ -6,7 +6,7 @@
 <title>Flashcards de Coreano</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="styles.css?v=3">
+<link rel="stylesheet" href="styles.css?v=4">
 </head>
 <body>
 <header class="topbar">
@@ -14,6 +14,7 @@
     <div class="brand"><span class="brand-mark">한</span><span class="brand-text">Coreano</span></div>
     <nav class="tabs" id="tabs">
       <button data-view="home" class="active">Inicio</button>
+      <button data-view="book">Libro</button>
       <button data-view="learn">Aprender</button>
       <button data-view="practice">Practicar</button>
       <button data-view="cards">Tarjetas</button>
@@ -32,7 +33,10 @@
   <div id="onboarding" class="panel hero" style="display:none">
     <h2>Bienvenido 👋</h2>
     <p>Todavía no hay tarjetas. Importa tu archivo <code>.json</code> para empezar.</p>
-    <label class="btn primary" for="importFile1">⬆️ Importar tarjetas</label>
+    <div class="hero-actions">
+      <button class="btn primary" id="onbBook">📘 Empezar con el vocabulario del libro</button>
+      <label class="btn ghost" for="importFile1">⬆️ Importar tarjetas</label>
+    </div>
   </div>
 
   <div id="homeMain">
@@ -54,6 +58,7 @@
         <button class="btn ghost" id="startPracticeHome">🎯 Practicar</button>
       </div>
       <div class="hint" id="homeHint"></div>
+      <div class="exam-line" id="homeExam" role="button" tabindex="0"></div>
       <div class="sync-line" id="syncHome" role="button" tabindex="0"></div>
     </div>
 
@@ -76,6 +81,43 @@
     </div>
     <div class="panel warn" id="backupWarn" style="display:none"></div>
   </div>
+</section>
+
+<!-- LIBRO -->
+<section id="view-book" class="view" style="display:none">
+  <div class="panel hero">
+    <div class="hero-top">
+      <div>
+        <div class="eyebrow" style="text-transform:none">Libro de texto</div>
+        <h2 id="bookTitle">📘 세종한국어 1</h2>
+      </div>
+      <div class="book-pct" id="bookPct"></div>
+    </div>
+    <div class="stack-bar" id="bookBar"></div>
+    <div class="legend" id="bookLegend"></div>
+    <div class="exam-box">
+      <label class="switch-row"><input type="checkbox" id="examMode"> <span><b>Modo examen</b><br><span class="muted small">El repaso diario prioriza el vocabulario del libro y deja en segundo plano las demás palabras.</span></span></label>
+      <div class="form-grid" id="examOpts">
+        <label>El examen incluye hasta
+          <select id="examUpTo" class="select"></select>
+        </label>
+        <label>Palabras que no son del libro
+          <select id="otherMode" class="select">
+            <option value="pause">Pausarlas hasta el examen</option>
+            <option value="few">Pocas: máx. 10 repasos por día</option>
+            <option value="normal">Normal, pero después del libro</option>
+          </select>
+        </label>
+      </div>
+      <p class="muted small" id="examInfo"></p>
+    </div>
+    <div class="hero-actions">
+      <button class="btn primary" id="bookStudy">▶ Repasar el libro</button>
+      <button class="btn" id="bookPracticeSel">🎯 Practicar lecciones marcadas</button>
+      <button class="btn ghost" id="bookAddAll" style="display:none"></button>
+    </div>
+  </div>
+  <div id="bookUnits" class="unit-list"></div>
 </section>
 
 <!-- APRENDER -->
@@ -199,6 +241,8 @@
       <option value="due">Para repasar</option>
       <option value="weak">Difíciles</option>
       <option value="mastered">Dominadas</option>
+      <option value="book">📘 Del libro</option>
+      <option value="nobook">Fuera del libro</option>
     </select>
   </div>
   <div class="muted" id="cardsCount"></div>
@@ -275,6 +319,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="script.js?v=3"></script>
+<script src="libro.js?v=4"></script>
+<script src="script.js?v=4"></script>
 </body>
 </html>
