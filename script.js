@@ -10,7 +10,10 @@ const KEYS = { cards: 'koreanFlashcards', topics: 'flashcardTopics', daily: 'fla
 let cards = [];
 let topics = [];
 let daily = {};
-let settings = { newPerDay: 10, maxReviews: 100, auto: false, dir: 'ko', lastExport: null };
+let settings = { newPerDay: 10, maxReviews: 100, auto: false, dir: 'ko', lastExport: null, examMode: false, examUpTo: 99, otherMode: 'few', otherMax: 10 };
+// ajustes que se sincronizan entre dispositivos
+const SYNC_SETTINGS = ['newPerDay', 'maxReviews', 'auto', 'examMode', 'examUpTo', 'otherMode', 'otherMax'];
+const settingsSig = () => JSON.stringify(SYNC_SETTINGS.map(k => settings[k]));
 let syncMeta = { topicsUpdated: 0, settingsUpdated: 0, topicsJson: '', settingsJson: '', delTopics: {} };
 const sync = { user: null, base: '', auth: null, db: null, unsubs: [], lastJson: new Map(), queue: new Map(), pendingDel: {}, timer: null, mTimer: null, applying: false, status: 'off', err: '', metaSeen: false, cardsSeen: false };
 
@@ -37,6 +40,39 @@ const isNew = (c) => !c.firstSeen;
 const isDue = (c) => !!c.firstSeen && (c.due || today()) <= today();
 const isMastered = (c) => (c.ivl || 0) >= 21;
 const isWeak = (c) => (c.lapses || 0) >= 2 && (c.ivl || 0) < 21;
+
+/* ───────── libro (vocabulario de libro.js) ───────── */
+const hasBook = () => typeof BOOK !== 'undefined' && Array.isArray(BOOK.units) && BOOK.units.length > 0;
+const normKo = (s) => String(s || '').normalize('NFC').replace(/[\s?!.,~…'"“”]/g, '');
+const BOOK_INDEX = new Map(); // forma normalizada del coreano → { u, i, w }
+if (hasBook()) BOOK.units.forEach(unit => unit.words.forEach((w, i) => {
+  const e = { u: unit.n, i, w };
+  [w.ko, ...w.ko.split('/')].forEach(k => { const n = normKo(k); if (n && !BOOK_INDEX.has(n)) BOOK_INDEX.set(n, e); });
+}));
+const _bookCache = new Map();
+// Una tarjeta "es del libro" si su coreano coincide con una palabra del libro (también si la agregaste tú a mano).
+function bookInfo(c) {
+  if (!hasBook() || !c || !c.korean) return null;
+  if (_bookCache.has(c.korean)) return _bookCache.get(c.korean);
+  let r = BOOK_INDEX.get(normKo(c.korean)) || null;
+  if (!r) for (const part of String(c.korean).split(/[\/,;·()]/)) {
+    const n = normKo(part);
+    r = BOOK_INDEX.get(n) || (n.endsWith('해요') ? BOOK_INDEX.get(n.slice(0, -2) + '하다') : null) || null; // 공부해요 → 공부하다
+    if (r) break;
+  }
+  _bookCache.set(c.korean, r); return r;
+}
+const bookOrder = (c) => { const b = bookInfo(c); return b ? b.u * 1000 + b.i : 1e9; };
+const bookUnit = (n) => hasBook() ? BOOK.units.find(u => u.n === n) : null;
+const unitShort = (u) => u.n === 0 ? '예비편' : `L${u.n}`;
+const unitLabel = (u) => u.n === 0 ? '예비편 · Preparación' : `${u.n}과 ${u.ko} · ${u.es}`;
+const examActive = () => hasBook() && !!settings.examMode;
+const isExamCard = (c) => { const b = bookInfo(c); return !!b && b.u <= settings.examUpTo; };
+function bookCardMap() { // "unidad-índice" → tarjeta
+  const m = new Map();
+  cards.forEach(c => { const b = bookInfo(c); if (b) { const k = b.u + '-' + b.i; if (!m.has(k)) m.set(k, c); } });
+  return m;
+}
 
 function migrateCards() {
   const map = { dificil: 1, medio: 3, facil: 7 };
@@ -123,6 +159,7 @@ function show(view) {
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   window.scrollTo(0, 0);
   if (view === 'home') renderHome();
+  if (view === 'book') renderBook();
   if (view === 'learn') enterLearn();
   if (view === 'practice') enterPractice();
   if (view === 'cards') renderCards(true);
@@ -144,6 +181,13 @@ function folderOptions(withAll = true, selected) {
   let h = withAll ? '<option value="__all__">📚 Todas las carpetas</option>' : '';
   topics.forEach(t => { h += `<option value="${esc(t.id)}">${esc(t.name)} (${cards.filter(c => c.topicId === t.id).length})</option>`; });
   if (cards.some(c => !c.topicId)) h += `<option value="__none__">📂 Sin carpeta (${cards.filter(c => !c.topicId).length})</option>`;
+  if (hasBook()) {
+    const cnt = new Map(); cards.forEach(c => { const b = bookInfo(c); if (b) cnt.set(b.u, (cnt.get(b.u) || 0) + 1); });
+    const total = [...cnt.values()].reduce((a, b) => a + b, 0);
+    h += `<optgroup label="${esc(BOOK.title)}"><option value="book:all">📘 Todo el libro (${total})</option>`;
+    BOOK.units.forEach(u => { h += `<option value="book:${u.n}">📘 ${esc(unitLabel(u))} (${cnt.get(u.n) || 0})</option>`; });
+    h += '</optgroup>';
+  }
   return h;
 }
 function fillSelect(id, withAll = true, keep = true) {
@@ -160,6 +204,10 @@ function fillAllSelects() {
 }
 function poolFor(folder) {
   if (!folder || folder === '__all__') return cards;
+  if (folder.startsWith('book:')) {
+    const k = folder.slice(5);
+    return cards.filter(c => { const b = bookInfo(c); return b && (k === 'all' || b.u === Number(k)); }).sort((a, b) => bookOrder(a) - bookOrder(b));
+  }
   if (folder === '__none__') return cards.filter(c => !c.topicId);
   return cards.filter(c => c.topicId === folder);
 }
@@ -174,11 +222,28 @@ function streakDays() {
 }
 function todayDone() { const s = daily[today()]; return s ? (s.dificil || 0) + (s.medio || 0) + (s.facil || 0) : 0; }
 function introducedToday() { return cards.filter(c => c.firstSeen === today()).length; }
+function otherReviewedToday() {
+  const t = today();
+  return cards.filter(c => !isExamCard(c) && c.firstSeen && c.firstSeen !== t && c.lastSeenLearn && dayKey(new Date(c.lastSeenLearn)) === t).length;
+}
+// Qué toca hoy. En modo examen: primero el libro (en el orden del libro) y las demás palabras quedan limitadas.
+function dailyPlan(pool = cards, extraNew = 0) {
+  const dueAll = pool.filter(isDue).sort((a, b) => (a.due || '').localeCompare(b.due || ''));
+  const allowedNew = Math.max(0, settings.newPerDay - introducedToday()) + extraNew;
+  const freshAll = pool.filter(isNew);
+  if (!examActive()) { const r = dueAll.slice(0, settings.maxReviews); return { reviews: r, first: r, last: [], fresh: freshAll.slice(0, allowedNew), held: 0, heldNew: 0 }; }
+  const dueBook = dueAll.filter(isExamCard), dueOther = dueAll.filter(c => !isExamCard(c));
+  const cap = settings.otherMode === 'normal' ? Infinity : settings.otherMode === 'pause' ? 0 : Math.max(0, (settings.otherMax || 10) - otherReviewedToday());
+  const others = dueOther.slice(0, cap);
+  const freshBook = freshAll.filter(isExamCard).sort((a, b) => bookOrder(a) - bookOrder(b));
+  const freshOther = freshAll.filter(c => !isExamCard(c));
+  const fresh = [...freshBook, ...(settings.otherMode === 'normal' ? freshOther : [])].slice(0, allowedNew);
+  const first = dueBook.slice(0, settings.maxReviews), last = others.slice(0, Math.max(0, settings.maxReviews - first.length));
+  return { reviews: [...first, ...last], first, last, fresh, held: dueOther.length - last.length, heldNew: settings.otherMode === 'normal' ? 0 : freshOther.length };
+}
 function queueCounts(pool = cards) {
-  const due = pool.filter(isDue).length;
-  const allowedNew = Math.max(0, settings.newPerDay - introducedToday());
-  const nw = Math.min(allowedNew, pool.filter(isNew).length);
-  return { due: Math.min(due, settings.maxReviews), nw };
+  const p = dailyPlan(pool);
+  return { due: p.reviews.length, nw: p.fresh.length, held: p.held };
 }
 
 function renderHome() {
@@ -211,6 +276,13 @@ function renderHome() {
     return `<div class="mastery-row"><span>${esc(t.name)}</span><div class="mini-bar"><i class="seg-m" style="width:${m / list.length * 100}%"></i><i class="seg-l" style="width:${l / list.length * 100}%"></i></div><span>${m}/${list.length}</span></div>`;
   }).join('');
 
+  const ex = $('homeExam');
+  if (!hasBook()) ex.style.display = 'none';
+  else if (examActive()) {
+    const u = bookUnit(Math.min(settings.examUpTo, BOOK.units[BOOK.units.length - 1].n));
+    const otherTxt = settings.otherMode === 'pause' ? 'las demás palabras están en pausa' : settings.otherMode === 'few' ? `máx. ${settings.otherMax} repasos de otras palabras por día` : 'las demás palabras van después del libro';
+    ex.innerHTML = `📘 <b>Modo examen</b> · libro hasta ${esc(u ? (u.n === 0 ? '예비편' : 'la lección ' + u.n) : '')} · ${otherTxt}${q.held ? ` (${q.held} quedan para después)` : ''}`;
+  } else ex.innerHTML = '📘 ¿Estudias para el examen? Activa el <b>modo examen</b> en la pestaña Libro.';
   renderSyncUi();
   const w = $('backupWarn');
   const days = settings.lastExport ? daysBetween(dayKey(new Date(settings.lastExport)), today()) : null;
@@ -222,17 +294,138 @@ function renderHome() {
 }
 $('startDaily').addEventListener('click', () => { learn.folder = '__all__'; learn.session = null; $('learnFolder').value = '__all__'; show('learn'); });
 $('startPracticeHome').addEventListener('click', () => show('practice'));
+$('homeExam').addEventListener('click', () => show('book'));
+$('onbBook').addEventListener('click', () => { const n = addBookWords(BOOK.units.map(u => u.n)); toast(`Agregadas ${n} palabras del libro ✔`); show('book'); });
 $('practiceWeak').addEventListener('click', () => { show('practice'); $('pWeak').checked = true; startPractice(); });
+
+/* ═══════════ LIBRO ═══════════ */
+const bookOpen = new Set();     // lecciones con la lista de palabras desplegada
+const bookSel = new Set();      // lecciones marcadas para practicar juntas
+// id fijo por palabra (sale del texto coreano): así dos dispositivos crean la misma tarjeta
+const bookCardId = (ko) => { let h = 2166136261; for (const ch of normKo(ko)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; } return 910000000000 + (h % 1000000000); };
+
+function ensureBookFolder() {
+  if (!topics.some(t => t.id === BOOK.folderId)) { topics.push({ id: BOOK.folderId, name: BOOK.folderName }); saveTopics(); }
+}
+function addBookWords(unitNs) {
+  if (!hasBook()) return 0;
+  const have = bookCardMap(); const now = new Date().toISOString(); let added = 0;
+  BOOK.units.filter(u => unitNs.includes(u.n)).forEach(u => u.words.forEach((w, i) => {
+    if (have.has(u.n + '-' + i)) return;
+    const id = bookCardId(w.ko);
+    if (cards.some(c => c.id === id)) return;
+    delete sync.pendingDel[id];
+    const c = { id, korean: w.ko, spanish: w.es, topicId: BOOK.folderId, created: now };
+    if (w.ex) c.example = w.ex;
+    cards.push(c); added++;
+  }));
+  if (added) { ensureBookFolder(); lsSet(KEYS.pending, sync.pendingDel); saveCards(); fillAllSelects(); }
+  return added;
+}
+function unitStats(u, have) {
+  const list = u.words.map((w, i) => have.get(u.n + '-' + i) || null);
+  const inDeck = list.filter(Boolean);
+  return {
+    total: u.words.length, core: u.words.filter(w => w.core).length,
+    missing: list.length - inDeck.length,
+    mastered: inDeck.filter(c => c.firstSeen && isMastered(c)).length,
+    learning: inDeck.filter(c => c.firstSeen && !isMastered(c)).length,
+    unseen: inDeck.filter(isNew).length,
+    due: inDeck.filter(isDue).length,
+    weak: inDeck.filter(isWeak).length
+  };
+}
+function renderBook() {
+  if (!hasBook()) { $('bookUnits').innerHTML = '<p class="muted">No se encontró el archivo libro.js.</p>'; return; }
+  const have = bookCardMap();
+  const stats = BOOK.units.map(u => ({ u, s: unitStats(u, have) }));
+  const sum = (k) => stats.reduce((a, x) => a + x.s[k], 0);
+  const total = sum('total'), mas = sum('mastered'), lea = sum('learning'), uns = sum('unseen'), mis = sum('missing');
+  const pc = (n) => (total ? n / total * 100 : 0).toFixed(1);
+  $('bookTitle').textContent = '📘 ' + BOOK.title;
+  $('bookPct').textContent = Math.round(mas / Math.max(1, total) * 100) + '% dominado';
+  $('bookBar').innerHTML = `<i class="c-m" style="width:${pc(mas)}%"></i><i class="c-l" style="width:${pc(lea)}%"></i><i class="c-n2" style="width:${pc(uns)}%"></i>`;
+  $('bookLegend').innerHTML = `<span><i class="dot c-m"></i>Dominadas ${mas}</span><span><i class="dot c-l"></i>Aprendiendo ${lea}</span><span><i class="dot c-n2"></i>Sin ver ${uns}</span>${mis ? `<span><i class="dot c-n"></i>Sin agregar ${mis}</span>` : ''}`;
+
+  // modo examen
+  $('examMode').checked = !!settings.examMode;
+  $('examUpTo').innerHTML = BOOK.units.map(u => `<option value="${u.n}">${u.n === 0 ? '예비편' : 'Lección ' + u.n + ' · ' + esc(u.es)}</option>`).join('');
+  const lastN = BOOK.units[BOOK.units.length - 1].n;
+  $('examUpTo').value = String(Math.min(settings.examUpTo, lastN));
+  $('otherMode').value = settings.otherMode;
+  $('examOpts').classList.toggle('dim', !settings.examMode);
+  const nonBook = cards.filter(c => !bookInfo(c)).length;
+  if (settings.examMode) {
+    const p = dailyPlan();
+    $('examInfo').textContent = `Hoy: ${p.reviews.length} repasos y ${p.fresh.length} palabras nuevas, en el orden del libro. ` +
+      (p.held ? `${p.held} repasos de palabras fuera del libro quedan para después. ` : '') +
+      (p.heldNew ? `${p.heldNew} palabra${p.heldNew !== 1 ? 's' : ''} nueva${p.heldNew !== 1 ? 's' : ''} fuera del libro ${p.heldNew !== 1 ? 'esperan' : 'espera'} al examen.` : '');
+  } else $('examInfo').textContent = `Tienes ${nonBook} tarjeta${nonBook !== 1 ? 's' : ''} que no son del libro. Con el modo examen dejan de competir con las del libro.`;
+
+  const add = $('bookAddAll');
+  add.style.display = mis ? '' : 'none';
+  add.textContent = `➕ Agregar las ${mis} palabras del libro que te faltan`;
+  $('bookPracticeSel').disabled = !bookSel.size;
+  $('bookPracticeSel').textContent = bookSel.size ? `🎯 Practicar lecciones marcadas (${bookSel.size})` : '🎯 Marca lecciones para practicarlas juntas';
+
+  $('bookUnits').innerHTML = stats.map(({ u, s }) => {
+    const inExam = settings.examMode && u.n <= settings.examUpTo;
+    const pct = Math.round(s.mastered / Math.max(1, s.total) * 100);
+    const w = (n) => (n / Math.max(1, s.total) * 100).toFixed(1);
+    const open = bookOpen.has(u.n);
+    const words = open ? u.words.map((wd, i) => {
+      const c = have.get(u.n + '-' + i);
+      return `<div class="uw${wd.core ? ' core' : ''}"><span class="uw-ko">${esc(wd.ko)}</span><span class="uw-es">${esc(wd.es)}</span>${c ? statusChip(c) : '<span class="chip missing">sin agregar</span>'}<button class="uw-audio" data-say="${esc(wd.ko)}" title="Escuchar">🔊</button></div>`;
+    }).join('') : '';
+    return `<div class="unit${inExam ? ' in-exam' : ''}${open ? ' open' : ''}" data-n="${u.n}">
+      <div class="unit-head">
+        <label class="unit-check" title="Marcar para practicar"><input type="checkbox" data-act="sel" ${bookSel.has(u.n) ? 'checked' : ''}></label>
+        <div class="unit-num">${u.n === 0 ? '예비' : String(u.n).padStart(2, '0')}</div>
+        <div class="unit-title"><h4>${esc(u.ko)}</h4><div class="muted small">${esc(u.es)} · pág. ${u.page}</div></div>
+        <div class="unit-pct">${pct}%</div>
+      </div>
+      <div class="mini-bar"><i class="seg-m" style="width:${w(s.mastered)}%"></i><i class="seg-l" style="width:${w(s.learning)}%"></i><i class="seg-n2" style="width:${w(s.unseen)}%"></i></div>
+      <div class="unit-meta muted small">${s.total} palabras (${s.core} clave)${s.due ? ` · <b class="due">${s.due} para repasar</b>` : ''}${s.weak ? ` · ${s.weak} difíciles` : ''}${s.missing ? ` · ${s.missing} sin agregar` : ''}</div>
+      ${u.grammar.length ? `<div class="unit-gram">${u.grammar.map(g => `<span class="gram" title="${esc(g.es)}">${esc(g.p)}</span>`).join('')}</div>` : ''}
+      <div class="folder-actions">
+        ${s.missing ? `<button class="btn small primary" data-act="add">➕ Agregar ${s.missing}</button>` : ''}
+        <button class="btn small ${s.missing ? '' : 'primary'}" data-act="learn" ${s.total - s.missing ? '' : 'disabled'}>Estudiar</button>
+        <button class="btn small" data-act="practice" ${s.total - s.missing ? '' : 'disabled'}>Practicar</button>
+        <button class="btn small ghost" data-act="toggle">${open ? 'Ocultar palabras ▴' : 'Ver palabras ▾'}</button>
+      </div>
+      ${open ? `<div class="unit-words">${u.grammar.map(g => `<div class="gram-row"><b>${esc(g.p)}</b> <span class="muted">${esc(g.es)}</span></div>`).join('')}${words}<p class="muted small">★ = palabra clave (recuadro «어휘와 표현» o expresión del libro).</p></div>` : ''}
+    </div>`;
+  }).join('');
+}
+function startBookPractice(unitNs) {
+  const pool = cards.filter(c => { const b = bookInfo(c); return b && unitNs.includes(b.u); });
+  if (!pool.length) { toast('Primero agrega las palabras de esas lecciones.'); return; }
+  show('practice'); startPractice(pool);
+}
+$('bookUnits').addEventListener('click', e => {
+  const say = e.target.closest('[data-say]'); if (say) { speak(say.dataset.say, say); return; }
+  const b = e.target.closest('[data-act]'); const box = e.target.closest('.unit'); if (!b || !box) return;
+  const n = Number(box.dataset.n), act = b.dataset.act;
+  if (act === 'sel') { if (b.checked) bookSel.add(n); else bookSel.delete(n); renderBook(); return; }
+  if (act === 'toggle') { if (bookOpen.has(n)) bookOpen.delete(n); else bookOpen.add(n); renderBook(); }
+  else if (act === 'add') { const k = addBookWords([n]); toast(`Agregadas ${k} palabras ✔`); renderBook(); }
+  else if (act === 'learn') { learn.folder = 'book:' + n; learn.session = null; learn.extraNew = 0; show('learn'); }
+  else if (act === 'practice') { show('practice'); fillAllSelects(); $('pFolder').value = 'book:' + n; }
+});
+$('bookAddAll').addEventListener('click', () => { const k = addBookWords(BOOK.units.map(u => u.n)); toast(`Agregadas ${k} palabras del libro ✔`); renderBook(); });
+$('bookStudy').addEventListener('click', () => { learn.folder = 'book:all'; learn.session = null; learn.extraNew = 0; show('learn'); });
+$('bookPracticeSel').addEventListener('click', () => { if (bookSel.size) startBookPractice([...bookSel]); });
+$('examMode').addEventListener('change', () => { settings.examMode = $('examMode').checked; saveSettings(); learn.session = null; renderBook(); toast(settings.examMode ? 'Modo examen activado 📘' : 'Modo examen desactivado'); });
+$('examUpTo').addEventListener('change', () => { settings.examUpTo = Number($('examUpTo').value); saveSettings(); learn.session = null; renderBook(); });
+$('otherMode').addEventListener('change', () => { settings.otherMode = $('otherMode').value; saveSettings(); learn.session = null; renderBook(); });
 
 /* ═══════════ APRENDER ═══════════ */
 const learn = { session: null, folder: '__all__', extraNew: 0, cram: false };
 
 function buildQueue(pool, extraNew = 0) {
-  const due = shuffle(pool.filter(isDue).sort((a, b) => (a.due || '').localeCompare(b.due || '')).slice(0, settings.maxReviews).reverse().reverse());
-  const dueSorted = pool.filter(isDue).sort((a, b) => (a.due || '').localeCompare(b.due || '')).slice(0, settings.maxReviews);
-  const allowed = Math.max(0, settings.newPerDay - introducedToday()) + extraNew;
-  const fresh = pool.filter(isNew).slice(0, allowed);
-  return [...shuffle(dueSorted), ...fresh];
+  const p = dailyPlan(pool, extraNew);
+  // modo examen: primero repasos del libro, luego palabras nuevas del libro, y al final lo demás
+  return [...shuffle(p.first), ...p.fresh, ...shuffle(p.last)];
 }
 function enterLearn() {
   fillAllSelects();
@@ -243,7 +436,7 @@ function enterLearn() {
 }
 function startLearn(opts = {}) {
   const pool = poolFor(learn.folder);
-  if (!pool.length) { $('learnArea').style.display = 'none'; $('learnDone').style.display = 'block'; $('learnDoneTitle').textContent = 'No hay tarjetas aquí'; $('learnDoneText').textContent = 'Importa tarjetas o elige otra carpeta.'; $('learnMoreNew').style.display = 'none'; $('learnAll').style.display = 'none'; return; }
+  if (!pool.length) { $('learnArea').style.display = 'none'; $('learnDone').style.display = 'block'; $('learnDoneTitle').textContent = 'No hay tarjetas aquí'; $('learnDoneText').textContent = String(learn.folder).startsWith('book:') ? 'Todavía no agregaste las palabras de esta lección: hazlo desde la pestaña Libro.' : 'Importa tarjetas o elige otra carpeta.'; $('learnMoreNew').style.display = 'none'; $('learnAll').style.display = 'none'; return; }
   learn.cram = !!opts.cram;
   const queue = opts.cram ? shuffle(pool) : buildQueue(pool, learn.extraNew);
   learn.session = { queue, index: 0, done: 0, total: queue.length, revealed: false, stats: { again: 0, good: 0, easy: 0 } };
@@ -257,7 +450,8 @@ function renderLearn() {
     const st = s ? s.stats : { again: 0, good: 0, easy: 0 };
     const none = !s || s.total === 0;
     $('learnDoneTitle').textContent = none ? '¡Estás al día! 🎉' : '¡Sesión completada! 🎉';
-    $('learnDoneText').textContent = none ? 'No hay repasos ni palabras nuevas pendientes por hoy.' : `Repasaste ${s.total} tarjetas · Otra vez ${st.again} · Bien ${st.good} · Fácil ${st.easy}`;
+    const held = examActive() ? dailyPlan(poolFor(learn.folder)).held : 0;
+    $('learnDoneText').textContent = (none ? 'No hay repasos ni palabras nuevas pendientes por hoy.' : `Repasaste ${s.total} tarjetas · Otra vez ${st.again} · Bien ${st.good} · Fácil ${st.easy}`) + (held ? ` · Modo examen: ${held} repasos fuera del libro quedan para después.` : '');
     $('learnBar').style.width = '100%';
     return;
   }
@@ -346,7 +540,8 @@ function checkSpanish(input, expected) {
 }
 function checkKorean(input, expected) {
   const f = (s) => String(s).normalize('NFC').replace(/[\s?!.,~]/g, '');
-  return f(input) && f(input) === f(expected) ? 'ok' : 'bad';
+  const u = f(input); if (!u) return 'bad';
+  return [expected, ...String(expected).split('/')].some(a => f(a) === u) ? 'ok' : 'bad';
 }
 
 function startPractice(customPool) {
@@ -379,8 +574,10 @@ function renderQuestion() {
   if (mc) {
     const correct = toKo ? card.korean : card.spanish;
     const key = (c) => normText(toKo ? c.korean : c.spanish);
-    const same = shuffle(cards.filter(c => c.id !== card.id && c.topicId === card.topicId && key(c) !== key(card)));
-    const rest = shuffle(cards.filter(c => c.id !== card.id && c.topicId !== card.topicId && key(c) !== key(card)));
+    const bk = bookInfo(card);
+    const near = bk ? (c) => { const b = bookInfo(c); return !!b && b.u === bk.u; } : (c) => c.topicId === card.topicId;
+    const same = shuffle(cards.filter(c => c.id !== card.id && near(c) && key(c) !== key(card)));
+    const rest = shuffle(cards.filter(c => c.id !== card.id && !near(c) && key(c) !== key(card)));
     const seen = new Set([key(card)]); const opts = [];
     for (const c of [...same, ...rest]) { if (opts.length >= 3) break; if (!seen.has(key(c))) { seen.add(key(c)); opts.push(toKo ? c.korean : c.spanish); } }
     const all = shuffle([correct, ...opts]);
@@ -445,6 +642,7 @@ function statusChip(c) {
   if (isMastered(c)) return '<span class="chip mastered">dominada</span>';
   return `<span class="chip">${isDue(c) ? 'repasar hoy' : 'en ' + fmtIv(Math.max(1, daysBetween(today(), c.due || today())))}</span>`;
 }
+function bookChip(c) { const b = bookInfo(c); return b ? `<span class="chip book" title="${esc(BOOK.title)}">📘 ${unitShort(bookUnit(b.u))}</span>` : ''; }
 function hl(text, q) {
   const e = esc(text); if (!q) return e;
   const re = new RegExp(esc(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
@@ -460,6 +658,8 @@ function renderCards(reset) {
   else if (f === 'due') list = list.filter(isDue);
   else if (f === 'weak') list = list.filter(isWeak);
   else if (f === 'mastered') list = list.filter(c => c.firstSeen && isMastered(c));
+  else if (f === 'book') list = list.filter(c => bookInfo(c));
+  else if (f === 'nobook') list = list.filter(c => !bookInfo(c));
   if (q) list = list.filter(c => c.korean.toLowerCase().includes(q) || c.spanish.toLowerCase().includes(q));
   $('cardsCount').textContent = `${list.length} tarjeta${list.length !== 1 ? 's' : ''}`;
   const shown = list.slice(0, cardsShown);
@@ -467,7 +667,7 @@ function renderCards(reset) {
     <div class="card-row" data-id="${c.id}">
       <div class="ko">${hl(c.korean, q)}</div>
       <div class="es">${hl(c.spanish, q)}${c.example ? `<div class="muted small">${esc(c.example)}</div>` : ''}</div>
-      <span class="chip">${esc(topicName(c.topicId))}</span>${statusChip(c)}
+      ${bookChip(c)}<span class="chip">${esc(topicName(c.topicId))}</span>${statusChip(c)}
       <div class="row-actions"><button data-act="audio" title="Escuchar">🔊</button><button data-act="edit" title="Editar">✏️</button><button data-act="del" title="Eliminar">🗑️</button></div>
     </div>`).join('') : '<p class="muted">No se encontraron tarjetas.</p>';
   $('moreCards').style.display = list.length > cardsShown ? '' : 'none';
@@ -702,7 +902,7 @@ function topicsTrack() {
 }
 function settingsTrack() {
   if (sync.applying) return;
-  const j = JSON.stringify([settings.newPerDay, settings.maxReviews, settings.auto]); if (j === syncMeta.settingsJson) return;
+  const j = settingsSig(); if (j === syncMeta.settingsJson) return;
   syncMeta.settingsJson = j; syncMeta.settingsUpdated = Date.now(); lsSet(KEYS.syncMeta, syncMeta); pushMetaSoon();
 }
 function syncBaseline() {
@@ -710,7 +910,7 @@ function syncBaseline() {
   cards.forEach(c => { if (!c.updated) { c.updated = derivedStamp(c); fix = true; } sync.lastJson.set(c.id, cardJson(c)); });
   if (fix) lsSet(KEYS.cards, cards);
   syncMeta.topicsJson = JSON.stringify(topics);
-  syncMeta.settingsJson = JSON.stringify([settings.newPerDay, settings.maxReviews, settings.auto]);
+  syncMeta.settingsJson = settingsSig();
 }
 
 function setStatus(s, err) { sync.status = s; sync.err = err || ''; renderSyncUi(); }
@@ -773,6 +973,7 @@ function refreshView() {
   fillAllSelects();
   if (currentView === 'home') renderHome();
   else if (currentView === 'cards') renderCards();
+  else if (currentView === 'book') renderBook();
   else if (currentView === 'folders') renderFolders();
   else if (currentView === 'progress') renderProgress();
   else if (currentView === 'settings') renderSettings();
@@ -837,8 +1038,8 @@ function onMetaSnap(snap) {
     Object.keys(daily).forEach(k => { if (!rd[k]) needPush = true; });
     // ajustes de estudio
     if ((r.settingsUpdated || 0) > (syncMeta.settingsUpdated || 0) && r.settings) {
-      ['newPerDay', 'maxReviews', 'auto'].forEach(k => { if (r.settings[k] !== undefined) settings[k] = r.settings[k]; });
-      syncMeta.settingsUpdated = r.settingsUpdated; syncMeta.settingsJson = JSON.stringify([settings.newPerDay, settings.maxReviews, settings.auto]);
+      SYNC_SETTINGS.forEach(k => { if (r.settings[k] !== undefined) settings[k] = r.settings[k]; });
+      syncMeta.settingsUpdated = r.settingsUpdated; syncMeta.settingsJson = settingsSig();
       lsSet(KEYS.settings, settings); changed = true;
     } else if ((r.settingsUpdated || 0) < (syncMeta.settingsUpdated || 0)) needPush = true;
   } finally { sync.applying = false; }
@@ -854,7 +1055,7 @@ function pushMeta() {
   lsSet(KEYS.syncMeta, syncMeta);
   sync.db.doc(sync.base + '/meta/state').set({
     topics: plain(topics), topicsUpdated: syncMeta.topicsUpdated, deletedTopics: plain(syncMeta.delTopics),
-    daily: plain(daily), settings: { newPerDay: settings.newPerDay, maxReviews: settings.maxReviews, auto: !!settings.auto }, settingsUpdated: syncMeta.settingsUpdated
+    daily: plain(daily), settings: Object.fromEntries(SYNC_SETTINGS.map(k => [k, settings[k] ?? null])), settingsUpdated: syncMeta.settingsUpdated
   }, { merge: true }).then(() => { if (!sync.queue.size) setStatus('ok'); }).catch(e => { console.warn(e); setStatus('error', e && e.code); });
 }
 
